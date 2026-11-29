@@ -284,8 +284,12 @@ char    *argv[];
         }
         lastflag = 0;                           /* Fake last flags.     */
 loop:
+        t_resized = FALSE;
+        vtsync();                               /* Rebuild if resized.  */
         update();                               /* Fix up the screen    */
         c = getkey();
+        if (c < 0 || t_resized != FALSE)        /* Resized while typing.*/
+                goto loop;
         if (c == KEYTICK) {                     /* Timer, not a key.    */
                 watch_changed();                /* Look for disk edits. */
                 goto loop;
@@ -305,12 +309,20 @@ loop:
                 n = 4;                          /* with argument of 4 */
                 mflag = 0;                      /* that can be discarded. */
                 mlwrite("Arg: 4");
-                while ((c=getkey()) >='0' && c<='9' || c==(CTRL|'U') || c=='-'){
+                for (;;) {
+                        c = getkey();
+                        if (c == KEYTICK)       /* Timer, not a digit.  */
+                                continue;
+                        if (c < 0)              /* Resized while typing */
+                                goto loop;
+                        if (c != (CTRL|'U') && c != '-'
+                        &&  (c < '0' || c > '9'))
+                                break;
                         if (c == (CTRL|'U'))
                                 n = n*4;
                         /*
                          * If dash, and start of argument string, set arg.
-                         * to -1.  Otherwise, insert it.
+                         * to -1.  Otherwise, break out of the argument.
                          */
                         else if (c == '-') {
                                 if (mflag)
@@ -341,12 +353,8 @@ loop:
                         n = -n;
                 }
         }
-        if (c == (CTRL|'X')) {                  /* ^X is a prefix       */
-                term.t_havearg = (f != FALSE);
-                term.t_lastarg = 0;
+        if (c == (CTRL|'X'))                    /* ^X is a prefix       */
                 c = CTLX | getctl();
-                term.t_lastarg = 0;
-        }
         if (kbdmip != NULL) {                   /* Save macro strokes.  */
                 if (c!=(CTLX|')') && kbdmip>&kbdm[NKBDM-6]) {
                         ctrlg(FALSE, 0);
@@ -507,13 +515,18 @@ getkey()
         tv.tv_sec  = 0;
         tv.tv_usec = WATCHTICK * 1000;
         n = select(STDIN_FILENO+1, &fds, NULL, NULL, &tv);
+        if (n < 0)                              /* Signal: resize it.   */
+                return (-1);
         if (n == 0)                             /* No key: timer tick.  */
                 return (KEYTICK);
         }
 #endif
         c = (*term.t_getchar)();
-        if (c < 0)                              /* Terminal went away.  */
-                quickexit(FALSE, 1);
+        if (c < 0) {
+                if (t_resized != FALSE)         /* Resize, not EOF.     */
+                        return (-1);
+                quickexit(FALSE, 1);            /* Terminal went away.  */
+        }
 
 #if RAINBOW
 

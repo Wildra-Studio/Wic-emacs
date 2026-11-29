@@ -6,7 +6,7 @@
 #include        <stdio.h>
 #include        "ed.h"
 
-int     tabsize;                        /* Tab size (0: use real tabs)  */
+int     tabsize = 4;                    /* Tab size (0: use real tabs)  */
 
 /*
  * Set fill column to n.
@@ -323,7 +323,7 @@ indent(f, n)
                         if (c!=' ' && c!='\t')
                                 break;
                         if (c == '\t')
-                                nicol |= 0x07;
+                                nicol |= TABMASK;
                         ++nicol;
                 }
                 if (lnewline() == FALSE
@@ -417,10 +417,8 @@ kill(f, n)
 /*
  * Yank text back from the kill buffer. This is really easy. All of the work
  * is done by the standard insert routines. All you do is run the loop, and
- * check for errors. Bound to "C-Y". The blank lines are inserted with a call
- * to "newline" instead of a call to "lnewline" so that the magic stuff that
- * happens when you type a carriage return also happens when a carriage return
- * is yanked back from the kill buffer.
+ * check for errors. Bound to "C-Y". Newlines are inserted literally, not
+ * through "newline", so C mode must not re-indent the yanked text.
  */
 yank(f, n)
 {
@@ -434,7 +432,7 @@ yank(f, n)
                 i = 0;
                 while ((c=kremove(i)) >= 0) {
                         if (c == '\n') {
-                                if (newline(FALSE, 1) == FALSE)
+                                if (lnewline() == FALSE)
                                         return (FALSE);
                         } else {
                                 if (linsert(1, c) == FALSE)

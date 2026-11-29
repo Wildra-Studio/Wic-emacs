@@ -4,7 +4,7 @@
  * "termio.c". It compiles into nothing if not an ANSI device.
  */
 
-#if !defined(_WIN32) && !defined(_WIN64)
+#if !defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)
 
 #include <stdio.h>
 #include <termios.h>
@@ -12,6 +12,8 @@
 #include <errno.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
+#include <sys/time.h>
 
 #undef CTRL
 #include "ed.h"
@@ -33,8 +35,11 @@ extern  int     ansieeol();
 extern  int     ansieeop();
 extern  int     ansibeep();
 extern  int     ansiopen();
+extern  int     vtsync();
 
 struct  termios ostate;
+
+int     t_resized = FALSE;              /* Window changed size.         */
 
 /*
  * Standard terminal interface dispatch table. Most of the fields point into
@@ -43,8 +48,6 @@ struct  termios ostate;
 TERM    term    = {
         NROW-1,
         NCOL,
-        0,
-        0,
         &ttopen,
         &ttclose,
         &ttgetc,
@@ -83,6 +86,19 @@ ansibeep() {
         ttflush();
 }
 
+/*
+ * The window was resized.  A signal handler must not do any real work, so
+ * only set a flag; the main loop notices it and rebuilds the screen.
+ */
+static void ansiwinch(int sig) {
+    int     e;
+
+    (void) sig;
+    e = errno;
+    t_resized = TRUE;
+    errno = e;
+}
+
 ttopen() {
   struct winsize w;
   struct  termios nstate;
@@ -105,11 +121,6 @@ ttopen() {
   /*setbuffer(stdout, &tobuf[0], TBUFSIZ);*/
   signal(SIGTSTP, SIG_DFL);
 
-  if (ioctl(0, TIOCGWINSZ, &w) >= 0) {
-      term.t_ncol = w.ws_col;
-      term.t_nrow = w.ws_row;
-  }
-
   /*
    * Use the alternate screen buffer.  When the editor exits the shell
    * prompt comes back exactly where it was, instead of being buried under
@@ -117,6 +128,15 @@ ttopen() {
    */
   fputs("\033[?1049h\033[2J\033[H", stdout);
   fflush(stdout);
+
+  if (ioctl(0, TIOCGWINSZ, &w) >= 0) {
+      term.t_ncol = w.ws_col;
+      term.t_nrow = w.ws_row;
+  }
+
+  t_resized = FALSE;
+  signal(SIGWINCH, ansiwinch);
+  siginterrupt(SIGWINCH, 1);        /* Interrupt read()/select().    */
 }
 
 /*
@@ -133,6 +153,7 @@ ttflush() {
  * Another no-operation on CPM.
  */
 ttclose() {
+  signal(SIGWINCH, SIG_DFL);
   fputs("\033[?1049l", stdout);   /* Back to the normal screen.    */
   ttflush ();
   if (tcsetattr(0, TCSADRAIN, &ostate) < 0) {
@@ -153,10 +174,28 @@ ttclose() {
  */
 static int pushback = -1;
 
+/*
+ * Ask the terminal whether its size still matches what the editor thinks.
+ * This is used while blocked in read(), where is is not safe to rebuild the
+ * screen, so the caller is told to go back to the main loop.
+ */
+static int ansi_size_changed() {
+  struct winsize w;
+
+  if (ioctl(0, TIOCGWINSZ, &w) < 0)
+    return FALSE;
+  if (w.ws_row <= 0 || w.ws_col <= 0)
+    return FALSE;
+  return (w.ws_row != term.t_nrow || w.ws_col != term.t_ncol);
+}
+
 ttgetc() {
   int nread;
   unsigned char c;
   unsigned char seq[3];
+
+  if (t_resized)                    /* Main loop must rebuild first. */
+    return -1;
 
   if (pushback >= 0) {
     c = (unsigned char) pushback;
@@ -164,8 +203,40 @@ ttgetc() {
     return (int) c;
   }
 
-  while ((nread = read(STDIN_FILENO, (char *)&c, 1)) != 1) {
-    if (nread == -1 && errno != EAGAIN) return -1;
+  for (;;) {
+    fd_set  fds;
+    struct timeval tv;
+    int sr;
+
+    if (t_resized)                      /* Let the main loop resize.     */
+      return -1;
+
+    FD_ZERO(&fds);
+    FD_SET(STDIN_FILENO, &fds);
+    tv.tv_sec = 0;
+    tv.tv_usec = 200000;                /* Check resizing while waiting. */
+    sr = select(STDIN_FILENO+1, &fds, NULL, NULL, &tv);
+    if (sr < 0) {
+      if (errno == EINTR)
+        continue;
+      return -1;
+    }
+    if (sr == 0) {
+      if (ansi_size_changed()) {
+        t_resized = TRUE;
+        return -1;
+      }
+      continue;
+    }
+
+    nread = read(STDIN_FILENO, (char *)&c, 1);
+    if (nread == 1)
+      break;
+    if (nread == -1 && errno == EINTR)
+      continue;
+    if (nread == -1 && errno == EAGAIN)
+      continue;
+    return -1;
   }
 
   if (c == '\x1b') {

@@ -37,8 +37,6 @@ extern  int     vt52open();
 TERM    term    = {
         NROW-1,
         NCOL,
-        0,
-        0,
         &vt52open,
         &ttclose,
         &ttgetc,

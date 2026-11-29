@@ -14,6 +14,16 @@
 #include        <stdarg.h>
 #include        "ed.h"
 
+#if     V7
+#include        <sys/ioctl.h>
+#undef  CTRL                            /* <sys/ioctl.h> has its own    */
+#endif
+
+#if     WIN32
+extern  int     ntwinsize();
+extern  void    ntsyncsize();
+#endif
+
 #define WFDEBUG 0                       /* Window flag debug. */
 
 typedef struct  VIDEO {
@@ -38,6 +48,10 @@ int     ml_prompt = FALSE;               /* True while mlreply is reading */
 
 VIDEO   **vscreen;                      /* Virtual screen. */
 VIDEO   **pscreen;                      /* Physical screen. */
+
+static int vtrows();                    /* New terminal size. */
+static int vtcols();
+static void layout();
 
 /*
  * Initialize the data structures used by the display code. The edge vectors
@@ -112,6 +126,90 @@ vttidy()
 }
 
 /*
+ * The terminal window has been resized. Ask the terminal for its new size,
+ * rebuild the virtual and physical screens to match, and reframe every
+ * window. The whole screen is repainted on the next "update".
+ */
+vtsync()
+{
+    register int    i;
+    register int    j;
+    register int    nrow;
+    register int    ncol;
+    register VIDEO *vp;
+    register VIDEO **vv;
+
+    nrow = vtrows();
+    ncol = vtcols();
+    if (nrow == term.t_nrow && ncol == term.t_ncol)
+        return (TRUE);                  /* Nothing changed.      */
+
+    if (nrow > term.t_nrow)
+        {
+        vv = (VIDEO **) realloc(vscreen, nrow*sizeof(VIDEO *));
+        if (vv == NULL)
+            return (FALSE);
+        vscreen = vv;
+        vv = (VIDEO **) realloc(pscreen, nrow*sizeof(VIDEO *));
+        if (vv == NULL)
+            return (FALSE);
+        pscreen = vv;
+
+        for (i = term.t_nrow; i < nrow; ++i)
+            {
+            vscreen[i] = NULL;
+            pscreen[i] = NULL;
+            }
+        }
+
+    for (i = 0; i < nrow; ++i)
+        {
+        if (ncol != term.t_ncol || vscreen[i] == NULL)
+            {
+            vp = (VIDEO *) realloc(vscreen[i],
+                    sizeof(VIDEO)+ncol*sizeof(int));
+            if (vp == NULL)
+                return (FALSE);
+            vscreen[i] = vp;
+            vp = (VIDEO *) realloc(pscreen[i],
+                    sizeof(VIDEO)+ncol*sizeof(int));
+            if (vp == NULL)
+                return (FALSE);
+            pscreen[i] = vp;
+            }
+
+        vscreen[i]->v_flag = VFCHG;
+        for (j = 0; j < ncol; ++j)
+            {
+            vscreen[i]->v_text[j] = ' ';
+            pscreen[i]->v_text[j] = ' ';
+            }
+        }
+
+    for (; i < term.t_nrow; ++i)
+        {
+        free((char *) vscreen[i]);
+        free((char *) pscreen[i]);
+        vscreen[i] = NULL;
+        pscreen[i] = NULL;
+        }
+
+    term.t_nrow = nrow;
+    term.t_ncol = ncol;
+#if     WIN32
+    ntsyncsize(nrow, ncol);
+#endif
+
+    layout();
+
+    left_column = 0;
+    ttrow = HUGE;                       /* The cursor is lost.    */
+    ttcol = HUGE;
+    sgarbf = TRUE;
+    return (TRUE);
+}
+
+/*
  * Set the virtual cursor to the specified row and column on the virtual
  * screen. There is no checking for nonsense values; this might be a good
  * idea during the early stages.
@@ -175,7 +273,7 @@ vtputc(c)
             {
             vtputc(' ');
             }
-        while ((vtcol&0x07) != 0 && vtcol < term.t_ncol);
+        while ((vtcol&TABMASK) != 0 && vtcol < term.t_ncol);
         }
     else if (c < 0x20 || c == 0x7F)
         {
@@ -216,6 +314,153 @@ vteeol()
     vp = vscreen[vtrow];
     while (vtcol < term.t_ncol)
         vp->v_text[vtcol++] = ' ';
+}
+
+/*
+ * Number of rows there is room for.  The last physical row is left alone;
+ * the original window size is used when the terminal cannot tell.
+ */
+static int vtrows()
+{
+#if     V7
+    static int  rows = 0;
+    struct  winsize w;
+
+    if (ioctl(0, TIOCGWINSZ, &w) < 0)
+        return (term.t_nrow);
+    if (w.ws_row > 0)                   /* Remember the last size. */
+        rows = w.ws_row;
+    return (rows > 0 ? rows : term.t_nrow);
+#elif   WIN32
+    int     rows, cols;
+
+    if (ntwinsize(&rows, &cols))
+        return (rows);
+    return (term.t_nrow);
+#else
+    return (term.t_nrow);
+#endif
+}
+
+/*
+ * Number of columns there is room for.
+ */
+static int vtcols()
+{
+#if     V7
+    static int  cols = 0;
+    struct  winsize w;
+
+    if (ioctl(0, TIOCGWINSZ, &w) < 0)
+        return (term.t_ncol);
+    if (w.ws_col > 0)
+        cols = w.ws_col;
+    return (cols > 0 ? cols : term.t_ncol);
+#elif   WIN32
+    int     rows, cols;
+
+    if (ntwinsize(&rows, &cols))
+        return (cols);
+    return (term.t_ncol);
+#else
+    return (term.t_ncol);
+#endif
+}
+
+/*
+ * Make the current window the only one on the screen, framing it below the
+ * file bar and leaving the message line at the bottom.
+ */
+static void onewindow(wp)
+WINDOW  *wp;
+{
+    register WINDOW *wp1;
+    register LINE   *lp;
+    register int    i;
+
+    while (wheadp != wp)
+        {
+        wp1 = wheadp;
+        wheadp = wp1->w_wndp;
+        if (--wp1->w_bufp->b_nwnd == 0)
+            {
+            wp1->w_bufp->b_dotp  = wp1->w_dotp;
+            wp1->w_bufp->b_doto  = wp1->w_doto;
+            wp1->w_bufp->b_markp = wp1->w_markp;
+            wp1->w_bufp->b_marko = wp1->w_marko;
+            }
+        free((char *) wp1);
+        }
+    while (wp->w_wndp != NULL)
+        {
+        wp1 = wp->w_wndp;
+        wp->w_wndp = wp1->w_wndp;
+        if (--wp1->w_bufp->b_nwnd == 0)
+            {
+            wp1->w_bufp->b_dotp  = wp1->w_dotp;
+            wp1->w_bufp->b_doto  = wp1->w_doto;
+            wp1->w_bufp->b_markp = wp1->w_markp;
+            wp1->w_bufp->b_marko = wp1->w_marko;
+            }
+        free((char *) wp1);
+        }
+    lp = wp->w_linep;
+    i  = wp->w_toprow;
+    while (i > 0 && lback(lp) != wp->w_bufp->b_linep)
+        {
+        --i;
+        lp = lback(lp);
+        }
+    wp->w_toprow = 1;                   /* Below the file bar.   */
+    wp->w_ntrows = term.t_nrow-2;       /* Bar and message line. */
+    wp->w_linep  = lp;
+    wp->w_flag  |= WFMODE|WFTITLE|WFHARD;
+}
+
+/*
+ * Distribute the rows that are available between the windows.  The top row
+ * is the file bar and the bottom row is the message line, so the windows
+ * share "term.t_nrow - 2" rows.  A window that cannot get even one row is
+ * dropped by making the current window the only one.
+ */
+static void layout()
+{
+    register WINDOW *wp;
+    register int    total;
+    register int    nw;
+    register int    i;
+    register int    top;
+    register int    share;
+
+    total = term.t_nrow - 2;
+    if (total < 1)
+        total = 1;
+
+    nw = 0;
+    for (wp = wheadp; wp != NULL; wp = wp->w_wndp)
+        ++nw;
+    if (nw == 0)
+        return;
+    if (total < nw)
+        {
+        onewindow(curwp);
+        return;
+        }
+
+    top = 1;
+    i = 0;
+    for (wp = wheadp; wp != NULL; wp = wp->w_wndp, ++i)
+        {
+        share = total / nw;
+        if (i < total % nw)
+            ++share;
+
+        wp->w_toprow = top;
+        wp->w_ntrows = share;
+        wp->w_force = 0;
+        wp->w_flag |= WFMODE|WFTITLE|WFHARD;
+        top += share;
+        }
 }
 
 /*
@@ -353,12 +598,21 @@ int     offset;
             step = 1;
 
         if (cp == '\t')
-            end = (col | 0x07) + 1;
+            end = (col | TABMASK) + 1;
         else if (cp < 0x20 || cp == 0x7F)
             end = col + 2;
         else {
             w = u8_width(cp);
             if (w == 0) {                   /* Combining mark.      */
+                int base;
+                int composed;
+
+                if (vtcol > 0) {
+                    base = vscreen[vtrow]->v_text[vtcol-1];
+                    composed = u8_compose(base, cp);
+                    if (composed != 0)
+                        vscreen[vtrow]->v_text[vtcol-1] = composed;
+                }
                 i += step;
                 continue;
             }
@@ -583,7 +837,7 @@ update()
                 vp1->v_text[j] = ' ';
             }
 
-        movecursor(0, 0);               /* Erase the screen. */
+        movecursor(0, 1);               /* Erase the screen. */
         (*term.t_eeop)();
         sgarbf = FALSE;                 /* Erase-page clears */
         mpresf = FALSE;                 /* the message area. */
@@ -986,7 +1240,16 @@ mlreply(prompt, buf, nbuf)
         {
         nb = u8read(ch);
         if (nb <= 0)
+            {
+            if (t_resized != FALSE)
+                {
+                t_resized = FALSE;
+                vtsync();
+                update();
+                mlwrite(prompt);
+                }
             continue;
+            }
         c = (unsigned char) ch[0];
 
         /*
@@ -999,9 +1262,6 @@ mlreply(prompt, buf, nbuf)
          * Control-Z still reaches the quit command.
          */
         if (nb == 1 && (c == 0x03 || c == 0x1A))
-            continue;
-        if (nb == 1 && c > 0 && c < 0x20 && term.t_havearg
-        &&  term.t_lastarg == 0)
             continue;
 
         if (nb == 1 && (c == 0x0D || c == 0x0A))  /* Return, end of line */

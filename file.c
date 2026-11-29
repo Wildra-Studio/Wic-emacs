@@ -229,7 +229,7 @@ int     confirm;
         register int    dotoff;
         register int    markoff;
         register int    havemark;
-        char            line[4096];
+        static char     line[1024*1024];
 
         dotline = 0;                            /* Saved dot line.      */
         markline = 0;                           /* Saved mark line.     */
@@ -263,7 +263,7 @@ int     confirm;
         }
         mlwrite("[Reading file]");
         nline = 0;
-        while ((s=ffgetline(line, 4096)) == FIOSUC) {
+        while ((s=ffgetline(line, (int)sizeof(line))) == FIOSUC) {
                 nbytes = strlen(line);
                 if ((lp1=lalloc(nbytes)) == NULL) {
                         s = FIOERR;             /* Keep message on the  */

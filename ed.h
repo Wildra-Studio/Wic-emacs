@@ -20,20 +20,18 @@
 #define RAINBOW 0                       /* Use Rainbow fast video.      */
 #define TERMCAP 0                       /* Use TERMCAP                  */
 
-#if defined(__CYGWIN__) || defined(__linux__)
+#if defined(__CYGWIN__) || defined(__MSYS__) || defined(__linux__)
     #define ANSI    1
     #define V7      1
     #define MSDOS   0
+    #define WIN32   0
 #elif defined(_WIN32) || defined(_WIN64)
     #define MSDOS   1
     #define ANSI    0
     #define V7      0
+    #define WIN32   1
 #else
     error "unknown system"
-#endif
-#if     V7
-#include <sys/stat.h>
-#include <time.h>
 #endif
 #define CVMVAS  1                       /* C-V, M-V arg. in screens.    */
 
@@ -57,6 +55,11 @@
 #define UNICODE 0x2000000               /* Unicode code point, or'ed in */
 #define KEYTICK 0x08000000              /* Timer tick, not a key        */
 #define WATCHTICK 500                   /* Milliseconds between checks  */
+
+#if     V7
+#include <sys/stat.h>
+#include <time.h>
+#endif
 
 #define FALSE   0                       /* False, no, bad, etc.         */
 #define TRUE    1                       /* True, yes, good, etc.        */
@@ -84,13 +87,13 @@ typedef struct  WINDOW {
         struct  BUFFER *w_bufp;         /* Buffer displayed in window   */
         struct  LINE *w_linep;          /* Top line in the window       */
         struct  LINE *w_dotp;           /* Line containing "."          */
-        short   w_doto;                 /* Byte offset for "."          */
+        int     w_doto;                 /* Byte offset for "."          */
         struct  LINE *w_markp;          /* Line containing "mark"       */
-        short   w_marko;                /* Byte offset for "mark"       */
-        char    w_toprow;               /* Origin 0 top row of window   */
-        char    w_ntrows;               /* # of rows of text in window  */
-        char    w_force;                /* If NZ, forcing row.          */
-        char    w_flag;                 /* Flags.                       */
+        int     w_marko;                /* Byte offset for "mark"       */
+        int     w_toprow;               /* Origin 0 top row of window   */
+        int     w_ntrows;               /* # of rows of text in window  */
+        int     w_force;                /* If NZ, forcing row.          */
+        int     w_flag;                 /* Flags.                       */
 }       WINDOW;
 
 #define WFFORCE 0x01                    /* Window needs forced reframe  */
@@ -112,16 +115,16 @@ typedef struct  WINDOW {
 typedef struct  BUFFER {
         struct  BUFFER *b_bufp;         /* Link to next BUFFER          */
         struct  LINE *b_dotp;           /* Link to "." LINE structure   */
-        short   b_doto;                 /* Offset of "." in above LINE  */
+        int     b_doto;                 /* Offset of "." in above LINE  */
         struct  LINE *b_markp;          /* The same as the above two,   */
-        short   b_marko;                /* but for the "mark"           */
+        int     b_marko;                /* but for the "mark"           */
         struct  LINE *b_linep;          /* Link to the header LINE      */
         char    b_nwnd;                 /* Count of windows on buffer   */
         char    b_flag;                 /* Flags                        */
         int     b_nlines;               /* Cached line count, -1 unknown */
         char    b_fname[NFILEN];        /* File name                    */
         char    b_bname[NBUFN];         /* Buffer name                  */
-#if     V7
+#if     V7 || WIN32
         time_t  b_mtime;                /* File time at last read/write */
         time_t  b_ctime;                /* File status change time      */
         long    b_size;                 /* File size at last read/write */
@@ -142,8 +145,8 @@ typedef struct  BUFFER {
  */
 typedef struct  {
         struct  LINE *r_linep;          /* Origin LINE address.         */
-        short   r_offset;               /* Origin LINE offset.          */
-        short   r_size;                 /* Length in characters.        */
+        int     r_offset;               /* Origin LINE offset.          */
+        int     r_size;                 /* Length in characters.        */
 }       REGION;
 
 /*
@@ -157,8 +160,8 @@ typedef struct  {
 typedef struct  LINE {
         struct  LINE *l_fp;             /* Link to the next line        */
         struct  LINE *l_bp;             /* Link to the previous line    */
-        short   l_size;                 /* Allocated size               */
-        short   l_used;                 /* Used size                    */
+        int     l_size;                 /* Allocated size               */
+        int     l_used;                 /* Used size                    */
         char    l_text[1];              /* A bunch of characters.       */
 }       LINE;
 
@@ -183,6 +186,8 @@ extern  int     u8_iswide();
 extern  int     u8_iszero();
 extern  int     u8_isword();
 extern  int     u8_coladv();
+extern  int     u8_compose();
+extern  int     u8_fold();
 extern  int     u8read();
 extern  int     lbytes();               /* Bytes spanned by n characters */
 
@@ -198,8 +203,6 @@ extern  int     lbytes();               /* Bytes spanned by n characters */
 typedef struct  {
         short   t_nrow;                 /* Number of rows.              */
         short   t_ncol;                 /* Number of columns.           */
-        short   t_havearg;              /* Last key followed C-U arg    */
-        int     t_lastarg;              /* The argument that preceded  */
         int     (*t_open)();            /* Open terminal at the start.  */
         int     (*t_close)();           /* Close terminal at end.       */
         int     (*t_getchar)();         /* Get character from keyboard. */
@@ -220,6 +223,11 @@ extern  int     curgoal;                /* Goal for C-P, C-N            */
 extern  int     mpresf;                 /* Stuff in message line        */
 extern  int     sgarbf;                 /* State of screen unknown      */
 extern  int     ml_prompt;              /* Reading a prompt: ESC aborts  */
+extern  int     tabsize;                /* Tab stop width, 0 = real tabs */
+extern  int     t_resized;              /* Window size changed          */
+
+#define TABW    (tabsize > 0 ? tabsize : 8)
+#define TABMASK (TABW - 1)
 extern  WINDOW  *curwp;                 /* Current window               */
 extern  BUFFER  *curbp;                 /* Current buffer               */
 extern  WINDOW  *wheadp;                /* Head of list of windows      */
@@ -237,6 +245,7 @@ extern  LINE    *lalloc();              /* Allocate a line              */
 extern  int     bclear();               /* Empty a buffer               */
 extern  int     mlyesno();              /* Ask a yes or no question     */
 extern  int     readin_buffer();        /* Read a file into a buffer    */
+extern  int     vtsync();               /* Rebuild a resized screen     */
 
 /*
  * Watch files that are open in buffers for changes made outside the editor.

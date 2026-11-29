@@ -357,7 +357,7 @@ int     cp;
 int     col;
 {
         if (cp == '\t')
-                return ((col | 0x07) + 1);
+                return ((col | TABMASK) + 1);
         if (cp < 0x20 || cp == 0x7F)
                 return (col + 2);
         return (col + u8_width(cp));
@@ -411,6 +411,8 @@ char    *buf;
         int d;
 
         c = (*term.t_getchar)();
+        if (c == KEYTICK)               /* Windows timer, not a key.    */
+                return (0);
         if (c < 0)
                 return (0);
         if (c >= 0x100) {                       /* Special key code.     */
@@ -428,4 +430,107 @@ char    *buf;
                 buf[i] = (char) d;
         }
         return (i);
+}
+
+/*
+ * Compose a base letter and a combining mark into a precomposed Latin
+ * character when one exists.  This lets decomposed accents display even
+ * though the screen uses one code point per cell.
+ */
+int u8_compose(base, mark)
+int     base;
+int     mark;
+{
+        static short grave_a[] = {0x00E0, 0x00E8, 0x00EC, 0x00F2, 0x00F9};
+        static short acute_a[] = {0x00E1, 0x00E9, 0x00ED, 0x00F3, 0x00FA, 0x00FD};
+        static short circ_a[]  = {0x00E2, 0x00EA, 0x00EE, 0x00F4, 0x00FB};
+        static short tilde_a[] = {0x00E3, 0x00F1, 0x00F5};
+        static short dia_a[]   = {0x00E4, 0x00EB, 0x00EF, 0x00F6, 0x00FC, 0x00FF};
+        static char  *grave_b = "aeiou";
+        static char  *acute_b = "aeiouy";
+        static char  *circ_b  = "aeiou";
+        static char  *tilde_b = "ano";
+        static char  *dia_b   = "aeiouy";
+        static char  *ring_b  = "a";
+        int     i;
+
+        if (base >= 'A' && base <= 'Z')
+                base += 'a' - 'A';              /* Compose lower case.  */
+
+        switch (mark) {
+        case 0x0300:
+                for (i = 0; grave_b[i] != 0; ++i)
+                        if (base == grave_b[i])
+                                return (grave_a[i]);
+                break;
+        case 0x0301:
+                for (i = 0; acute_b[i] != 0; ++i)
+                        if (base == acute_b[i])
+                                return (acute_a[i]);
+                if (base == 'c')
+                        return (0x0107);
+                if (base == 'n')
+                        return (0x0144);
+                if (base == 's')
+                        return (0x015B);
+                if (base == 'z')
+                        return (0x017A);
+                break;
+        case 0x0302:
+                for (i = 0; circ_b[i] != 0; ++i)
+                        if (base == circ_b[i])
+                                return (circ_a[i]);
+                break;
+        case 0x0303:
+                for (i = 0; tilde_b[i] != 0; ++i)
+                        if (base == tilde_b[i])
+                                return (tilde_a[i]);
+                break;
+        case 0x0308:
+                for (i = 0; dia_b[i] != 0; ++i)
+                        if (base == dia_b[i])
+                                return (dia_a[i]);
+                break;
+        case 0x030A:
+                if (base == 'a')
+                        return (0x00E5);
+                break;
+        case 0x0327:                            /* Cedilla.              */
+                if (base == 'c')
+                        return (0x00E7);
+                if (base == 's')
+                        return (0x015F);
+                if (base == 't')
+                        return (0x0163);
+                break;
+        }
+        return (0);
+}
+
+/*
+ * Fold a code point to lower case for search comparisons.  This covers
+ * ASCII, Latin-1 and Latin Extended-A, Greek and Cyrillic; other scripts
+ * are compared unchanged.
+ */
+int u8_fold(cp)
+int     cp;
+{
+        if (cp >= 'A' && cp <= 'Z')
+                return (cp + ('a' - 'A'));
+        if (cp >= 0x00C0 && cp <= 0x00DE && cp != 0x00D7)
+                return (cp + 0x20);
+        if (cp >= 0x0100 && cp <= 0x017F && (cp & 1) == 0) {
+                if (cp == 0x0130)
+                        return ('i');
+                if (cp == 0x0178)
+                        return (0x00FF);
+                return (cp + 1);
+        }
+        if (cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2)
+                return (cp + 0x20);
+        if (cp >= 0x0410 && cp <= 0x042F)
+                return (cp + 0x20);
+        if (cp >= 0x0400 && cp <= 0x040F)
+                return (cp + 0x50);
+        return (cp);
 }

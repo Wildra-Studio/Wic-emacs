@@ -21,16 +21,14 @@ extern  int     linsert();
 extern  int     ldelete();
 extern  int     lnewline();
 
-#define TABSIZE 8                       /* Our display's tab width      */
-
 /*
  * The number of columns one extra indentation level adds.  This mirrors
- * the tab command: real tabs are eight columns, and a non-zero tabsize
- * means spaces up to the next multiple of that size.
+ * the tab command: real tabs use eight columns, and a non-zero tabsize
+ * (four by default) means spaces up to the next multiple of that size.
  */
 static int indwidth()
 {
-        return (tabsize > 0 ? tabsize : TABSIZE);
+        return (TABW);
 }
 
 /*
@@ -49,7 +47,7 @@ register LINE   *lp;
                 if (c == ' ')
                         ++col;
                 else if (c == '\t')
-                        col = (col | (TABSIZE - 1)) + 1;
+                        col = (col | TABMASK) + 1;
                 else
                         return (col);
         }
@@ -333,7 +331,7 @@ int     c;
 
         while (getccol(FALSE) < target) {
                 need = target - getccol(FALSE);
-                if (need >= TABSIZE) {
+                if (need >= TABW) {
                         if (linsert(1, '\t') == FALSE)
                                 return (FALSE);
                 } else {

@@ -162,15 +162,15 @@ makelist()
         register int    nbytes;
         register int    s;
         register int    type;
-        char            b[6+1];
+        char            b[10+1];
         char            line[128];
 
         blistp->b_flag &= ~BFCHG;               /* Don't complain!      */
         if ((s=bclear(blistp, TRUE)) != TRUE)   /* Blow old text away   */
                 return (s);
         strcpy(blistp->b_fname, "");
-        if (addline("C   Size Buffer           File") == FALSE
-        ||  addline("-   ---- ------           ----") == FALSE)
+        if (addline("C   Size       Buffer           File") == FALSE
+        ||  addline("-   ----       ------           ----") == FALSE)
                 return (FALSE);
         bp = bheadp;                            /* For all buffers      */
         while (bp != NULL) {
@@ -190,7 +190,7 @@ makelist()
                         nbytes += llength(lp)+1;
                         lp = lforw(lp);
                 }
-                me_itoa(b, 6, nbytes);          /* 6 digit buffer size. */
+                me_itoa(b, 10, nbytes);         /* 10 digit buffer size.*/
                 cp2 = &b[0];
                 while ((c = *cp2++) != 0)
                         *cp1++ = c;
@@ -200,7 +200,7 @@ makelist()
                         *cp1++ = c;
                 cp2 = &bp->b_fname[0];          /* File name            */
                 if (*cp2 != 0) {
-                        while (cp1 < &line[1+1+6+1+NBUFN+1])
+                        while (cp1 < &line[1+1+10+1+NBUFN+1])
                                 *cp1++ = ' ';
                         while ((c = *cp2++) != 0) {
                                 if (cp1 < &line[128-1])
@@ -220,14 +220,23 @@ register char   buf[];
 register int    width;
 register int    num;
 {
-        buf[width] = 0;                         /* End of string.       */
-        while (num >= 10) {                     /* Conditional digits.  */
-                buf[--width] = (num%10) + '0';
+        register int    i;
+
+        if (num < 0)
+                num = 0;
+        i = width;
+        do {
+                if (i <= 0) {                   /* Does not fit.        */
+                        for (i = 0; i < width; ++i)
+                                buf[i] = '#';
+                        buf[width] = 0;
+                        return;
+                }
+                buf[--i] = (num % 10) + '0';
                 num /= 10;
-        }
-        buf[--width] = num + '0';               /* Always 1 digit.      */
-        while (width != 0)                      /* Pad with blanks.     */
-                buf[--width] = ' ';
+        } while (num > 0);
+        while (i != 0)                          /* Pad with blanks.     */
+                buf[--i] = ' ';
 }
 
 /*
